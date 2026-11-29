@@ -70,10 +70,7 @@ def list_messages(store: CredentialStore, account: str, query: str = "") -> list
     for ref in refs:
         # list() doesn't return snippets; fetch minimal detail per message for it.
         detail = (
-            client.users()
-            .messages()
-            .get(userId="me", id=ref["id"], format="minimal")
-            .execute()
+            client.users().messages().get(userId="me", id=ref["id"], format="minimal").execute()
         )
         results.append(
             {

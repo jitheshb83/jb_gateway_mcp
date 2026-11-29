@@ -49,9 +49,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> None:
     args = _parse_args()
 
-    flow = InstalledAppFlow.from_client_secrets_file(
-        str(args.client_secrets), scopes=args.scopes
-    )
+    flow = InstalledAppFlow.from_client_secrets_file(str(args.client_secrets), scopes=args.scopes)
     flow.run_local_server()
     oauth_credentials = flow.credentials
 
