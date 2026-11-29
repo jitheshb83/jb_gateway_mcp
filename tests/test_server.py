@@ -11,6 +11,22 @@ from jb_gateway_mcp import server
 from jb_gateway_mcp.adapters import enable_banking, google_calendar, google_drive, google_gmail
 from jb_gateway_mcp.policy import PolicyEngine
 
+EXPECTED_TOOL_NAMES = (
+    "ping",
+    "gmail.list_messages",
+    "gmail.read_message",
+    "gmail.send_message",
+    "calendar.list_events",
+    "calendar.create_event",
+    "drive.list_files",
+    "drive.read_file",
+    "bank.list_accounts",
+    "bank.get_balance",
+    "bank.summarize_spending",
+    "bank.list_transactions_summary",
+    "bank.list_transactions_detailed",
+)
+
 
 @pytest.mark.anyio
 async def test_ping_over_stdio(tmp_path: Path) -> None:
@@ -35,7 +51,7 @@ async def test_ping_over_stdio(tmp_path: Path) -> None:
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
-        assert any(t.name == "ping" for t in tools.tools)
+        assert sorted(t.name for t in tools.tools) == sorted(EXPECTED_TOOL_NAMES)
 
         result = await session.call_tool("ping", {})
         assert result.content[0].text == "pong"  # type: ignore[union-attr]
