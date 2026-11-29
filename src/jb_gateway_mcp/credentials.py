@@ -16,6 +16,7 @@ import keyring
 import keyring.errors
 
 from jb_gateway_mcp import token_lifecycle
+from jb_gateway_mcp.errors import ClientSafeError
 
 _SERVICE_PREFIX = "jb_gateway_mcp"
 
@@ -24,7 +25,7 @@ _SERVICE_PREFIX = "jb_gateway_mcp"
 _CLOCK_SKEW_BUFFER = timedelta(seconds=60)
 
 
-class CredentialNotFoundError(Exception):
+class CredentialNotFoundError(ClientSafeError):
     """Raised when no credential is stored for a given provider/account."""
 
 

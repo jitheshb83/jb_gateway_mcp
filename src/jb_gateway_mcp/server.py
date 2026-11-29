@@ -2,12 +2,16 @@ import os
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
+from googleapiclient.errors import HttpError  # type: ignore[import-untyped]
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from jb_gateway_mcp.adapters import enable_banking, google_calendar, google_drive, google_gmail
 from jb_gateway_mcp.audit import AuditLogger
 from jb_gateway_mcp.credentials import CredentialStore
 from jb_gateway_mcp.credentials_bank import BankCredentialStore
+from jb_gateway_mcp.errors import ClientSafeError
 from jb_gateway_mcp.policy import PolicyEngine
 from jb_gateway_mcp.router import ToolRouter
 
@@ -46,6 +50,19 @@ for _spec in enable_banking.TOOLS:
     )
 
 
+def _dispatch(tool_name: str, params: dict[str, Any]) -> Any:
+    # mcp withholds the text of any other exception. HTTP errors are reduced to the
+    # status because their text carries the URL, including account and file ids.
+    try:
+        return router.handle(CALLER_ID, tool_name, params)
+    except ClientSafeError as exc:
+        raise ToolError(str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        raise ToolError(f"bank API returned HTTP {exc.response.status_code}") from exc
+    except HttpError as exc:
+        raise ToolError(f"Google API returned HTTP {exc.status_code}") from exc
+
+
 @mcp.tool()
 def ping() -> str:
     """Smoke-test tool confirming the gateway process is reachable."""
@@ -56,21 +73,21 @@ def ping() -> str:
 def gmail_list_messages(account: str, query: str = "") -> list[dict[str, Any]]:
     """List Gmail messages for an account, optionally filtered by query."""
     params = {"account": account, "query": query}
-    return cast(list[dict[str, Any]], router.handle(CALLER_ID, "gmail.list_messages", params))
+    return cast(list[dict[str, Any]], _dispatch("gmail.list_messages", params))
 
 
 @mcp.tool(name="gmail.read_message")
 def gmail_read_message(account: str, message_id: str) -> dict[str, Any]:
     """Read a single Gmail message's subject/from/snippet/body."""
     params = {"account": account, "message_id": message_id}
-    return cast(dict[str, Any], router.handle(CALLER_ID, "gmail.read_message", params))
+    return cast(dict[str, Any], _dispatch("gmail.read_message", params))
 
 
 @mcp.tool(name="gmail.send_message")
 def gmail_send_message(account: str, to: str, subject: str, body: str) -> dict[str, Any]:
     """Send an email from an account."""
     params = {"account": account, "to": to, "subject": subject, "body": body}
-    return cast(dict[str, Any], router.handle(CALLER_ID, "gmail.send_message", params))
+    return cast(dict[str, Any], _dispatch("gmail.send_message", params))
 
 
 @mcp.tool(name="calendar.list_events")
@@ -79,7 +96,7 @@ def calendar_list_events(
 ) -> list[dict[str, Any]]:
     """List upcoming events on a calendar."""
     params = {"account": account, "calendar_id": calendar_id, "max_results": max_results}
-    return cast(list[dict[str, Any]], router.handle(CALLER_ID, "calendar.list_events", params))
+    return cast(list[dict[str, Any]], _dispatch("calendar.list_events", params))
 
 
 @mcp.tool(name="calendar.create_event")
@@ -94,35 +111,35 @@ def calendar_create_event(
         "start_iso": start_iso,
         "end_iso": end_iso,
     }
-    return cast(dict[str, Any], router.handle(CALLER_ID, "calendar.create_event", params))
+    return cast(dict[str, Any], _dispatch("calendar.create_event", params))
 
 
 @mcp.tool(name="drive.list_files")
 def drive_list_files(account: str, query: str = "", page_size: int = 20) -> list[dict[str, Any]]:
     """List Drive files matching a query."""
     params = {"account": account, "query": query, "page_size": page_size}
-    return cast(list[dict[str, Any]], router.handle(CALLER_ID, "drive.list_files", params))
+    return cast(list[dict[str, Any]], _dispatch("drive.list_files", params))
 
 
 @mcp.tool(name="drive.read_file")
 def drive_read_file(account: str, file_id: str) -> dict[str, Any]:
     """Read metadata and text content of a Drive file."""
     params = {"account": account, "file_id": file_id}
-    return cast(dict[str, Any], router.handle(CALLER_ID, "drive.read_file", params))
+    return cast(dict[str, Any], _dispatch("drive.read_file", params))
 
 
 @mcp.tool(name="bank.list_accounts")
 def bank_list_accounts(institution: str) -> list[dict[str, Any]]:
     """List linked bank accounts for an institution (masked IBAN)."""
     params = {"institution": institution}
-    return cast(list[dict[str, Any]], router.handle(CALLER_ID, "bank.list_accounts", params))
+    return cast(list[dict[str, Any]], _dispatch("bank.list_accounts", params))
 
 
 @mcp.tool(name="bank.get_balance")
 def bank_get_balance(institution: str, account_uid: str) -> list[dict[str, Any]]:
     """Get current/available balances for a bank account."""
     params = {"institution": institution, "account_uid": account_uid}
-    return cast(list[dict[str, Any]], router.handle(CALLER_ID, "bank.get_balance", params))
+    return cast(list[dict[str, Any]], _dispatch("bank.get_balance", params))
 
 
 @mcp.tool(name="bank.summarize_spending")
@@ -136,7 +153,7 @@ def bank_summarize_spending(
         "date_from": date_from,
         "date_to": date_to,
     }
-    return cast(dict[str, Any], router.handle(CALLER_ID, "bank.summarize_spending", params))
+    return cast(dict[str, Any], _dispatch("bank.summarize_spending", params))
 
 
 @mcp.tool(name="bank.list_transactions_summary")
@@ -152,7 +169,7 @@ def bank_list_transactions_summary(
     }
     return cast(
         list[dict[str, Any]],
-        router.handle(CALLER_ID, "bank.list_transactions_summary", params),
+        _dispatch("bank.list_transactions_summary", params),
     )
 
 
@@ -169,7 +186,7 @@ def bank_list_transactions_detailed(
     }
     return cast(
         list[dict[str, Any]],
-        router.handle(CALLER_ID, "bank.list_transactions_detailed", params),
+        _dispatch("bank.list_transactions_detailed", params),
     )
 
 

@@ -9,6 +9,7 @@ from typing import Any
 
 from jb_gateway_mcp.adapters.base import ToolSpec, build_google_client
 from jb_gateway_mcp.credentials import CredentialStore
+from jb_gateway_mcp.errors import InvalidInputError
 
 _SERVICE = "calendar"
 _VERSION = "v3"
@@ -65,12 +66,12 @@ def create_event(
     end_iso: str,
 ) -> dict[str, Any]:
     if not isinstance(summary, str) or not summary.strip():
-        raise ValueError("'summary' must be a non-empty string")
+        raise InvalidInputError("'summary' must be a non-empty string")
     try:
         datetime.fromisoformat(start_iso)
         datetime.fromisoformat(end_iso)
     except ValueError as exc:
-        raise ValueError(f"start_iso/end_iso must be ISO-8601 datetimes: {exc}") from exc
+        raise InvalidInputError(f"start_iso/end_iso must be ISO-8601 datetimes: {exc}") from exc
 
     client = build_google_client(store, account, _SERVICE, _VERSION)
     body = {"summary": summary, "start": {"dateTime": start_iso}, "end": {"dateTime": end_iso}}

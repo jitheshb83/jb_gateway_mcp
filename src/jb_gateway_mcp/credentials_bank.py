@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 import jwt
 import keyring
 
+from jb_gateway_mcp.errors import ClientSafeError
+
 _APP_SERVICE = "jb_gateway_mcp:enablebanking_app"
 _APP_ACCOUNT = "_app"
 _SESSION_SERVICE = "jb_gateway_mcp:enablebanking_session"
@@ -28,11 +30,11 @@ _JWT_AUDIENCE = "api.enablebanking.com"
 _JWT_TTL_SECONDS = 3600
 
 
-class BankCredentialNotFoundError(Exception):
+class BankCredentialNotFoundError(ClientSafeError):
     """Raised when no Enable Banking app credential or institution session is stored."""
 
 
-class NeedsReconsentError(Exception):
+class NeedsReconsentError(ClientSafeError):
     """Raised when a bank consent session has passed its `valid_until`.
 
     SCA-backed consent cannot be silently renewed — the human must re-run

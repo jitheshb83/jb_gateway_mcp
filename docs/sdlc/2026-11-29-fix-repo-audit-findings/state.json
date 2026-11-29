@@ -12,9 +12,9 @@
       "sha256": "5204d881832445d1e535f5a651b313274b29fc2ac6da3d4d6c6dee4ad06a0bd5"
     },
     "plan": {
-      "at": "2026-11-29T20:46:44+01:00",
-      "note": "approve it",
-      "sha256": "5cb10078a88cc7320d1b1dd9a26238eb4b1556b830a8eb53d1095277c134e47c"
+      "at": "2026-11-29T20:59:45+01:00",
+      "note": "Approve (re-approved: 15 Nov release cutoff and safe error messages)",
+      "sha256": "cdfde8a1790ec5486da5c9dba178946e055c0a70fdd49fe839b022733b0d4e30"
     }
   },
   "history": [
@@ -28,6 +28,10 @@
     },
     {
       "at": "2026-11-29T20:46:44+01:00",
+      "event": "approved plan"
+    },
+    {
+      "at": "2026-11-29T20:59:45+01:00",
       "event": "approved plan"
     }
   ]
