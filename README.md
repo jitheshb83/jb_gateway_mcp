@@ -220,8 +220,17 @@ run the automated test suite instead:
 ```bash
 uv run pytest -q      # 115 tests: unit + a real stdio round-trip test
 uv run ruff check .
+uv run ruff format --check .
 uv run mypy .
+uv export --frozen --no-emit-project -o "${TMPDIR:-/tmp}/requirements.txt"
+uv run pip-audit --require-hashes --disable-pip -r "${TMPDIR:-/tmp}/requirements.txt"
 ```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the lockfile
+check and all of the above on every pull request, every push to `main`, and
+weekly, so new advisories surface without a commit. GitHub disables scheduled
+workflows in a public repo after 60 days without activity; re-enable it from
+the Actions tab.
 
 The stdio round-trip test in `tests/test_server.py` spawns the real server
 process and calls `ping` over a real MCP session — the same mechanism any
@@ -441,8 +450,55 @@ your machine, that command will fail; there's currently no flag to change
 the port, so free up 8080 or temporarily stop whatever else is using it
 before running `onboard-google`.
 
+## Updating
+
+Merging to `main` updates neither the installed tool nor the
+`jb-finance-mcp-plugin` lockfile; each keeps its own copy of the gateway.
+
+1. In this repo's clone, get the commit to update to:
+   ```bash
+   git checkout main && git pull
+   SHA=$(git rev-parse origin/main)
+   ```
+2. Reinstall the standalone tool at exactly that commit. `uv tool install`
+   ignores `uv.lock`, so pass the same release cutoff as `pyproject.toml`:
+   ```bash
+   uv tool install --reinstall --python 3.13 --exclude-newer 2026-11-15T00:00:00Z \
+     "git+https://github.com/jitheshb83/jb_gateway_mcp.git@$SHA"
+   ```
+3. Update the plugin's lockfile, then commit it in that repo. This upgrades
+   all of its dependencies, with no release cutoff:
+   ```bash
+   (cd /path/to/jb_claude_pluggins/plugins/jb-finance-mcp-plugin &&
+     uv lock --upgrade && uv sync)
+   ```
+4. Back in this repo, check both copies:
+   ```bash
+   uv run python scripts/check_versions.py "$SHA" \
+     --lockfile /path/to/jb_claude_pluggins/plugins/jb-finance-mcp-plugin/uv.lock
+   ```
+   It prints each copy's commit, `mcp` and `pyjwt` versions and changes
+   nothing. Exit status `0` means both are current, `1` that a copy is at
+   another commit or below a version floor, `2` that something couldn't be
+   read. Pass `--tool-dir` if the tool isn't in
+   `~/.local/share/uv/tools/jb-gateway-mcp`, and repeat `--lockfile` to check
+   more than one.
+
+**Moving the release cutoff.** `exclude-newer` under `[tool.uv]` in
+`pyproject.toml` keeps releases newer than that date out of `uv.lock`. To pick
+up newer ones (for example, a fix the audit asks for), change the date, run
+`uv lock --upgrade && uv sync`, rerun the checks in §5, and use the same date
+in step 2 above.
+
 ## Troubleshooting
 
+- **`bank API returned HTTP <status>` / `Google API returned HTTP <status>`** —
+  the upstream request failed. Only the status is passed on, because the full
+  error contains the request URL, including account or file ids. A bank `429`
+  means the daily access cap is spent (see "Bank tool result caching" above).
+- **`Error executing tool <name>` with nothing after it** — an unexpected
+  error. Details are withheld from the client; the traceback is on the
+  server's stderr.
 - **"no grant for caller X on tool Y"** — expected deny-by-default behavior.
   Add the grant to `policy.yaml` under the caller id you're using.
 - **Re-consent error mentioning a revoked/expired refresh token** — re-run

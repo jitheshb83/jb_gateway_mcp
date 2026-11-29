@@ -304,6 +304,10 @@ anything here drifts.
    ```bash
    uv run python .claude/skills/run-jb-gateway-mcp/scripts/smoke_test.py
    ```
+   CI (`.github/workflows/ci.yml`) runs the lockfile check, lint, format,
+   types, tests and a dependency audit, but not this smoke test. After an
+   update, `scripts/check_versions.py` confirms that the installed tool and
+   the plugin lockfile are current (README "Updating").
 
 Full tool catalog, environment variable reference, and troubleshooting are
 in [README.md](README.md).
