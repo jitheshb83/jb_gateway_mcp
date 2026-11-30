@@ -21,9 +21,7 @@ def script(tmp_path: Path) -> Path:
         '[project]\ndependencies = ["httpx>=0.1", "mcp>=3.1.0", "pyjwt[crypto]>=4.2.0"]\n'
     )
     target = root / "scripts" / "check_versions.py"
-    source = REPO_ROOT / "scripts" / "check_versions.py"
-    if source.exists():
-        shutil.copy(source, target)
+    shutil.copy(REPO_ROOT / "scripts" / "check_versions.py", target)
     return target
 
 

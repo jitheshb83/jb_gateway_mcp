@@ -43,6 +43,7 @@ def test_triggers_and_required_steps() -> None:
     script = "\n".join(step.get("run", "") for step in job["steps"])
 
     assert "pull_request" in on
+    assert on["pull_request"] is None
     assert on["push"] == {"branches": ["main"]}
     assert job["runs-on"] == "macos-26"
     positions = [script.find(command) for command in REQUIRED_COMMANDS]
