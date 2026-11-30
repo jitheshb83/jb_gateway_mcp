@@ -99,9 +99,7 @@ def test_main_custom_scopes(mocker: MockerFixture) -> None:
 
     main()
 
-    assert from_secrets.call_args.kwargs["scopes"] == [
-        "https://www.googleapis.com/auth/gmail.send"
-    ]
+    assert from_secrets.call_args.kwargs["scopes"] == ["https://www.googleapis.com/auth/gmail.send"]
 
 
 def test_main_raises_without_refresh_token(mocker: MockerFixture) -> None:

@@ -15,9 +15,7 @@ def _fake_store() -> MagicMock:
 
 def _patch_client(mocker: MockerFixture) -> MagicMock:
     client = MagicMock()
-    mocker.patch(
-        "jb_gateway_mcp.adapters.google_calendar.build_google_client", return_value=client
-    )
+    mocker.patch("jb_gateway_mcp.adapters.google_calendar.build_google_client", return_value=client)
     return client
 
 

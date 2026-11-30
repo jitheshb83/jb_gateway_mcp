@@ -27,6 +27,7 @@ import httpx
 
 from jb_gateway_mcp.adapters.base import ToolSpec
 from jb_gateway_mcp.credentials_bank import BankCredentialStore, BankSession, mask_iban, mint_jwt
+from jb_gateway_mcp.errors import InvalidInputError
 
 _BASE_URL = "https://api.enablebanking.com"
 _REQUEST_TIMEOUT_SECONDS = 30.0
@@ -87,7 +88,7 @@ TOOLS: list[ToolSpec] = [
 
 def _ensure_account_belongs(session: BankSession, account_uid: str) -> None:
     if account_uid not in {account.uid for account in session.accounts}:
-        raise ValueError(
+        raise InvalidInputError(
             f"account_uid {account_uid!r} is not part of the {session.institution!r} consent"
         )
 

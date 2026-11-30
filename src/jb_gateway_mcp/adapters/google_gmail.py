@@ -10,6 +10,7 @@ from typing import Any
 
 from jb_gateway_mcp.adapters.base import ToolSpec, build_google_client
 from jb_gateway_mcp.credentials import CredentialStore
+from jb_gateway_mcp.errors import InvalidInputError
 
 _SERVICE = "gmail"
 _VERSION = "v1"
@@ -69,10 +70,7 @@ def list_messages(store: CredentialStore, account: str, query: str = "") -> list
     for ref in refs:
         # list() doesn't return snippets; fetch minimal detail per message for it.
         detail = (
-            client.users()
-            .messages()
-            .get(userId="me", id=ref["id"], format="minimal")
-            .execute()
+            client.users().messages().get(userId="me", id=ref["id"], format="minimal").execute()
         )
         results.append(
             {
@@ -107,11 +105,11 @@ def send_message(
     store: CredentialStore, account: str, to: str, subject: str, body: str
 ) -> dict[str, Any]:
     if not isinstance(to, str) or not to.strip():
-        raise ValueError("'to' must be a non-empty string")
+        raise InvalidInputError("'to' must be a non-empty string")
     if not isinstance(subject, str) or not subject.strip():
-        raise ValueError("'subject' must be a non-empty string")
+        raise InvalidInputError("'subject' must be a non-empty string")
     if not isinstance(body, str) or not body.strip():
-        raise ValueError("'body' must be a non-empty string")
+        raise InvalidInputError("'body' must be a non-empty string")
 
     mime_message = MIMEText(body)
     mime_message["to"] = to

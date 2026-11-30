@@ -92,8 +92,7 @@ async def main() -> int:
             return 1
 
         print(
-            f"[4] Calling Google tools as caller={CALLER_ID!r} "
-            "(allow/deny depends on policy.yaml):"
+            f"[4] Calling Google tools as caller={CALLER_ID!r} (allow/deny depends on policy.yaml):"
         )
         for tool_name, args in [
             ("gmail.list_messages", {"account": ACCOUNT, "query": ""}),

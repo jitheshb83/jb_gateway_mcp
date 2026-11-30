@@ -16,20 +16,22 @@ from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
+from jb_gateway_mcp.errors import ClientSafeError
+
 if TYPE_CHECKING:
     from jb_gateway_mcp.credentials import TokenRecord
 
 _SUPPORTED_PROVIDERS = {"google"}
 
 
-class NeedsReconsentError(Exception):
+class NeedsReconsentError(ClientSafeError):
     """Raised when a refresh token is no longer valid (revoked/expired).
 
     The account must go through the onboarding CLI again to re-consent.
     """
 
 
-class TokenRefreshError(Exception):
+class TokenRefreshError(ClientSafeError):
     """Raised when a refresh attempt fails for a reason other than an
     invalid/revoked grant (e.g. a transient network or server error).
     """

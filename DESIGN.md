@@ -228,6 +228,7 @@ src/jb_gateway_mcp/
     credentials_bank.py        # keyring-backed store: app credential + per-institution session (bank)
     token_lifecycle.py         # refresh logic, NeedsReconsentError (Google)
     audit.py                    # structured JSONL logger, redaction
+    errors.py                    # errors whose text is safe to send to the MCP client
     adapters/
         base.py                   # shared ToolSpec + Google API client builder
         google_gmail.py             # list/read/send
@@ -242,6 +243,9 @@ tests/
     (mirrors src/ layout)
 scripts/
     start.sh                # launches the server; every client config points here
+    check_versions.py        # read-only check of the installed tool and plugin lockfiles
+.github/workflows/
+    ci.yml                    # checks and dependency audit: PRs, pushes to main, weekly
 config/
     claude_desktop_config.example.json
     mcp_client_generic.example.json
@@ -304,6 +308,11 @@ anything here drifts.
    ```bash
    uv run python .claude/skills/run-jb-gateway-mcp/scripts/smoke_test.py
    ```
+   CI (`.github/workflows/ci.yml`) runs the lockfile check, lint, format,
+   types, tests and a dependency audit, but not this smoke test. After an
+   update, `scripts/check_versions.py` confirms that the installed tool and
+   the `jb-finance-mcp-plugin` and `jb-google-notify-plugin` lockfiles are
+   current (README "Updating").
 
 Full tool catalog, environment variable reference, and troubleshooting are
 in [README.md](README.md).

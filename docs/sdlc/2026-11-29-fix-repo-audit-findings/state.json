@@ -1,0 +1,84 @@
+{
+  "title": "Fix repo audit findings",
+  "slug": "fix-repo-audit-findings",
+  "track": "full",
+  "branch": "feature/fix-repo-audit-findings",
+  "base": "main",
+  "created": "2026-11-29T20:27:06+01:00",
+  "approvals": {
+    "spec": {
+      "at": "2026-11-29T20:41:57+01:00",
+      "note": "approve it",
+      "sha256": "5204d881832445d1e535f5a651b313274b29fc2ac6da3d4d6c6dee4ad06a0bd5"
+    },
+    "plan": {
+      "at": "2026-11-29T20:59:45+01:00",
+      "note": "Approve (re-approved: 15 Nov release cutoff and safe error messages)",
+      "sha256": "cdfde8a1790ec5486da5c9dba178946e055c0a70fdd49fe839b022733b0d4e30"
+    },
+    "build": {
+      "at": "2026-11-30T20:43:36+01:00",
+      "note": "",
+      "evidence": "Review fix round 2. Re-run at 5925c06: uv lock --check ok; pytest 287 passed; ruff check and format clean; mypy clean (45 files). Builder-reported: pip-audit clean; smoke test passed with 13 tools; check_versions exit 1 on the stale tool and both plugin lockfiles. Unverified: GitHub CI run, scheduled run, live Google or bank errors, live Google consent, README update commands."
+    },
+    "review": {
+      "at": "2026-11-30T20:52:03+01:00",
+      "note": "17 fixed, 7 deferred or not fixed (corrects an earlier count); user: Pass, carry to change 3",
+      "sha256": "2bd373b2404c099e61868e485ef11b15994bd4945de0d629d6f0c2287c221ffe"
+    },
+    "ship": {
+      "at": "2026-11-30T20:52:18+01:00",
+      "note": ""
+    }
+  },
+  "history": [
+    {
+      "at": "2026-11-29T20:27:06+01:00",
+      "event": "created"
+    },
+    {
+      "at": "2026-11-29T20:41:57+01:00",
+      "event": "approved spec"
+    },
+    {
+      "at": "2026-11-29T20:46:44+01:00",
+      "event": "approved plan"
+    },
+    {
+      "at": "2026-11-29T20:59:45+01:00",
+      "event": "approved plan"
+    },
+    {
+      "at": "2026-11-29T21:13:50+01:00",
+      "event": "approved build"
+    },
+    {
+      "at": "2026-11-29T21:19:20+01:00",
+      "event": "reopened build: review fixes"
+    },
+    {
+      "at": "2026-11-30T20:21:58+01:00",
+      "event": "approved build"
+    },
+    {
+      "at": "2026-11-30T20:39:26+01:00",
+      "event": "reopened build: review fixes round 2"
+    },
+    {
+      "at": "2026-11-30T20:43:36+01:00",
+      "event": "approved build"
+    },
+    {
+      "at": "2026-11-30T20:51:58+01:00",
+      "event": "approved review"
+    },
+    {
+      "at": "2026-11-30T20:52:03+01:00",
+      "event": "approved review"
+    },
+    {
+      "at": "2026-11-30T20:52:18+01:00",
+      "event": "approved ship"
+    }
+  ]
+}

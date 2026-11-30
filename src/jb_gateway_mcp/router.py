@@ -6,9 +6,18 @@ from collections.abc import Callable
 from typing import Any
 
 from jb_gateway_mcp.audit import AuditLogger
+from jb_gateway_mcp.errors import ClientSafeError
 from jb_gateway_mcp.policy import PolicyEngine
 
 _CacheKey = tuple[str, tuple[tuple[str, Any], ...]]
+
+
+class PolicyDeniedError(ClientSafeError, PermissionError):
+    """Raised when policy does not grant the caller this tool."""
+
+
+class UnregisteredToolError(ClientSafeError, LookupError):
+    """Raised when a granted tool has no registered handler."""
 
 
 class ToolRouter:
@@ -51,11 +60,11 @@ class ToolRouter:
 
         if not decision.allowed:
             self._audit.log(caller_id, tool_name, params, outcome="denied")
-            raise PermissionError(decision.reason)
+            raise PolicyDeniedError(decision.reason)
 
         handler = self._handlers.get(tool_name)
         if handler is None:
-            raise LookupError(
+            raise UnregisteredToolError(
                 f"tool '{tool_name}' is granted by policy but has no registered handler"
             )
 

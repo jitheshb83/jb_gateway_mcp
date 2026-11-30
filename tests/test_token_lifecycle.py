@@ -44,9 +44,7 @@ def test_refresh_token_success_updates_access_token_and_expiry(mocker: MockerFix
         return None
 
     fake_credentials.refresh.side_effect = _refresh
-    mocker.patch(
-        "jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials
-    )
+    mocker.patch("jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials)
 
     result = refresh_token(record)
 
@@ -65,9 +63,7 @@ def test_refresh_token_keeps_old_refresh_token_if_none_returned(mocker: MockerFi
     fake_credentials.expiry = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)
     fake_credentials.refresh_token = None
 
-    mocker.patch(
-        "jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials
-    )
+    mocker.patch("jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials)
 
     result = refresh_token(record)
 
@@ -80,9 +76,7 @@ def test_refresh_token_invalid_grant_raises_needs_reconsent(mocker: MockerFixtur
     fake_credentials.refresh.side_effect = RefreshError(  # type: ignore[no-untyped-call]
         "invalid_grant: Token has been expired or revoked."
     )
-    mocker.patch(
-        "jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials
-    )
+    mocker.patch("jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials)
 
     with pytest.raises(NeedsReconsentError) as exc_info:
         refresh_token(record)
@@ -101,9 +95,7 @@ def test_refresh_token_other_refresh_error_raises_token_refresh_error(
     fake_credentials.refresh.side_effect = RefreshError(  # type: ignore[no-untyped-call]
         "server_error: try again later"
     )
-    mocker.patch(
-        "jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials
-    )
+    mocker.patch("jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials)
 
     with pytest.raises(TokenRefreshError):
         refresh_token(record)
@@ -131,9 +123,7 @@ def test_refresh_token_missing_expiry_raises_token_refresh_error(mocker: MockerF
     fake_credentials.token = "new-access-token"
     fake_credentials.expiry = None
     fake_credentials.refresh_token = "new-refresh-token"
-    mocker.patch(
-        "jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials
-    )
+    mocker.patch("jb_gateway_mcp.token_lifecycle.Credentials", return_value=fake_credentials)
 
     with pytest.raises(TokenRefreshError):
         refresh_token(record)
