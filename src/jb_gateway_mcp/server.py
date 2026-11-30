@@ -1,8 +1,17 @@
+import errno
+import http.client
+import json
+import logging
 import os
+import re
+import socket
+import ssl
 from pathlib import Path
 from typing import Any, cast
 
+import httplib2  # type: ignore[import-untyped]
 import httpx
+from google.auth.exceptions import RefreshError, TransportError
 from googleapiclient.errors import HttpError  # type: ignore[import-untyped]
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -15,7 +24,31 @@ from jb_gateway_mcp.errors import ClientSafeError
 from jb_gateway_mcp.policy import PolicyEngine
 from jb_gateway_mcp.router import ToolRouter
 
-mcp = MCPServer("jb-gateway-mcp")
+logger = logging.getLogger(__name__)
+
+# At INFO, mcp logs each ToolError and httpx each request URL: account emails and ids.
+mcp = MCPServer("jb-gateway-mcp", log_level="WARNING")
+
+_REASON_MAX_CHARS = 200
+# Upstream free text can echo ids and queries, so only code-shaped values are logged.
+_ERROR_CODE = re.compile(r"[A-Za-z0-9_.]+")
+_GOOGLE_NETWORK_ERRORS = (
+    TransportError,
+    httplib2.ServerNotFoundError,
+    http.client.HTTPException,
+    ConnectionError,
+    TimeoutError,
+    socket.gaierror,
+    ssl.SSLError,
+)
+# These raise a bare OSError; any other errno may be a local file error.
+_NETWORK_ERRNOS = {
+    errno.EADDRNOTAVAIL,
+    errno.EHOSTDOWN,
+    errno.EHOSTUNREACH,
+    errno.ENETDOWN,
+    errno.ENETUNREACH,
+}
 
 # stdio v1 caller identity: the OS process boundary is the trust boundary, so a
 # stable string set by whoever launches this process is enough for policy/audit
@@ -46,17 +79,67 @@ for _spec in enable_banking.TOOLS:
     router.register(_spec.name, _spec.scope, _bank_handlers[_spec.name], _spec.cache_ttl_seconds)
 
 
+def _error_codes(values: list[Any]) -> list[str]:
+    codes = (v for v in values if isinstance(v, str) and _ERROR_CODE.fullmatch(v))
+    return list(dict.fromkeys(codes))
+
+
+def _bank_reason(response: httpx.Response) -> str:
+    # ErrorResponse in https://enablebanking.com/docs/api/reference/: `error` is an
+    # enum, while `message` and `detail` are free text.
+    try:
+        code = response.json()["error"]
+    except (ValueError, KeyError, TypeError):
+        code = None
+    return " ".join([response.reason_phrase, *_error_codes([code])])
+
+
+def _google_reason(exc: HttpError) -> str:
+    try:
+        error = json.loads(exc.content)["error"]
+        items = [*error.get("errors", []), *error.get("details", [])]
+        values = [error.get("status"), *(item.get("reason") for item in items)]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        values = []
+    return " ".join([exc.resp.reason, *_error_codes(values)])
+
+
+def _http_failure(tool_name: str, api: str, status: int, reason: str) -> ToolError:
+    logger.warning("%s: upstream HTTP %s: %s", tool_name, status, reason[:_REASON_MAX_CHARS])
+    return ToolError(f"{api} API returned HTTP {status}")
+
+
+def _network_failure(tool_name: str, api: str, exc: Exception) -> ToolError:
+    logger.warning("%s: upstream unreachable: %s", tool_name, type(exc).__name__)
+    return ToolError(f"{api} API could not be reached")
+
+
 def _dispatch(tool_name: str, params: dict[str, Any]) -> Any:
-    # mcp withholds the text of any other exception. HTTP errors are reduced to the
-    # status because their text carries the URL, including account and file ids.
+    # mcp withholds the text of any other exception. Upstream failures get fixed
+    # messages because their text carries the URL, including account and file ids.
     try:
         return router.handle(CALLER_ID, tool_name, params)
     except ClientSafeError as exc:
         raise ToolError(str(exc)) from exc
     except httpx.HTTPStatusError as exc:
-        raise ToolError(f"bank API returned HTTP {exc.response.status_code}") from exc
+        response = exc.response
+        raise _http_failure(
+            tool_name, "bank", response.status_code, _bank_reason(response)
+        ) from exc
     except HttpError as exc:
-        raise ToolError(f"Google API returned HTTP {exc.status_code}") from exc
+        raise _http_failure(tool_name, "Google", exc.status_code, _google_reason(exc)) from exc
+    except RefreshError as exc:
+        # The API client holds only an access token, so its 401 surfaces as a failed
+        # refresh. token_lifecycle wraps the RefreshError of a real refresh.
+        raise _http_failure(tool_name, "Google", 401, "Unauthorized") from exc
+    except httpx.RequestError as exc:
+        raise _network_failure(tool_name, "bank", exc) from exc
+    except _GOOGLE_NETWORK_ERRORS as exc:
+        raise _network_failure(tool_name, "Google", exc) from exc
+    except OSError as exc:
+        if exc.errno not in _NETWORK_ERRNOS:
+            raise
+        raise _network_failure(tool_name, "Google", exc) from exc
 
 
 @mcp.tool()

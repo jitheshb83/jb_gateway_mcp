@@ -1,5 +1,14 @@
 """What an MCP client is told when a tool call fails."""
 
+import errno
+import http.client
+import json
+import logging
+import os
+import socket
+import ssl
+import subprocess
+import sys
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,14 +17,18 @@ from typing import Any
 import httplib2  # type: ignore[import-untyped]
 import httpx
 import pytest
+import requests
+from google.auth.exceptions import TransportError
 from googleapiclient.errors import HttpError  # type: ignore[import-untyped]
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.server.mcpserver.exceptions import ToolError
 from pytest_mock import MockerFixture
 
 from jb_gateway_mcp import server, token_lifecycle
 from jb_gateway_mcp.adapters import enable_banking, google_calendar, google_drive, google_gmail
 from jb_gateway_mcp.audit import AuditLogger
-from jb_gateway_mcp.credentials import CredentialStore
+from jb_gateway_mcp.credentials import CredentialStore, TokenRecord
 from jb_gateway_mcp.credentials_bank import (
     AppCredential,
     BankAccount,
@@ -195,8 +208,14 @@ async def test_consent_and_refresh_errors_keep_text(
     assert text == "Error executing tool bank.list_accounts: synthetic reason"
 
 
-@pytest.mark.anyio
-async def test_bank_http_error_shows_status_only(mocker: MockerFixture, tmp_path: Path) -> None:
+BALANCE = {"institution": "dnb", "account_uid": "synthetic-uid"}
+DRIVE_FILE = {"account": "me@example.com", "file_id": "synthetic-file-id"}
+BANK_URL = "https://api.enablebanking.com/accounts/synthetic-uid/balances"
+GOOGLE_URL = "https://www.googleapis.com/drive/v3/files/synthetic-file-id"
+SENSITIVE = ("https://", "synthetic-uid", "synthetic-file-id", "synthetic-jwt", "me@example.com")
+
+
+def use_bank(mocker: MockerFixture, tmp_path: Path) -> None:
     use_router(mocker, tmp_path, granted=["bank.get_balance"])
     mocker.patch.object(BankCredentialStore, "get_valid_session", return_value=SESSION)
     mocker.patch.object(
@@ -205,15 +224,51 @@ async def test_bank_http_error_shows_status_only(mocker: MockerFixture, tmp_path
         return_value=AppCredential(application_id="synthetic-app", private_key_pem="unused"),
     )
     mocker.patch.object(enable_banking, "mint_jwt", return_value="synthetic-jwt")
-    url = "https://api.enablebanking.com/accounts/synthetic-uid/balances"
+
+
+def use_google(mocker: MockerFixture, tmp_path: Path, expires_in: timedelta) -> None:
+    use_router(mocker, tmp_path, granted=["drive.read_file"])
+    record = TokenRecord(
+        provider="google",
+        account="me@example.com",
+        access_token="synthetic-access",
+        refresh_token="synthetic-refresh",
+        expires_at=datetime.now(UTC) + expires_in,
+        client_id="synthetic-client",
+        client_secret="synthetic-secret",
+        token_uri="https://oauth2.googleapis.com/token",
+    )
+    mocker.patch.object(CredentialStore, "get_token", return_value=record)
+
+
+def bank_responds(mocker: MockerFixture, status: int, body: bytes = b"") -> None:
     mocker.patch(
         "jb_gateway_mcp.adapters.enable_banking.httpx.get",
-        return_value=httpx.Response(429, request=httpx.Request("GET", url)),
+        return_value=httpx.Response(status, content=body, request=httpx.Request("GET", BANK_URL)),
     )
 
-    text = await error_text(
-        "bank.get_balance", {"institution": "dnb", "account_uid": "synthetic-uid"}
-    )
+
+def google_responds(mocker: MockerFixture, status: int, reason: str, body: bytes) -> None:
+    response = httplib2.Response({"status": status})
+    response.reason = reason
+    mocker.patch.object(httplib2.Http, "request", return_value=(response, body))
+
+
+def upstream_log(caplog: pytest.LogCaptureFixture) -> str:
+    records = [r for r in caplog.records if r.name == server.__name__]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert not record.exc_info
+    return record.getMessage()
+
+
+@pytest.mark.anyio
+async def test_bank_http_error_shows_status_only(mocker: MockerFixture, tmp_path: Path) -> None:
+    use_bank(mocker, tmp_path)
+    bank_responds(mocker, 429)
+
+    text = await error_text("bank.get_balance", BALANCE)
 
     assert text == "Error executing tool bank.get_balance: bank API returned HTTP 429"
 
@@ -225,19 +280,266 @@ async def test_google_http_error_shows_status_only(mocker: MockerFixture, tmp_pa
     client.files.return_value.get.return_value.execute.side_effect = HttpError(
         httplib2.Response({"status": 403}),
         b'{"error": {"message": "synthetic detail"}}',
-        uri="https://www.googleapis.com/drive/v3/files/synthetic-file-id",
+        uri=GOOGLE_URL,
     )
 
-    text = await error_text(
-        "drive.read_file", {"account": "me@example.com", "file_id": "synthetic-file-id"}
-    )
+    text = await error_text("drive.read_file", DRIVE_FILE)
 
     assert text == "Error executing tool drive.read_file: Google API returned HTTP 403"
 
 
 @pytest.mark.anyio
+async def test_google_401_shows_status_and_is_logged(
+    mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    use_google(mocker, tmp_path, expires_in=timedelta(hours=1))
+    google_responds(mocker, 401, "Unauthorized", b"{}")
+
+    text = await error_text("drive.read_file", DRIVE_FILE)
+
+    assert text == "Error executing tool drive.read_file: Google API returned HTTP 401"
+    assert upstream_log(caplog) == "drive.read_file: upstream HTTP 401: Unauthorized"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
-    "error_type", [RuntimeError, ValueError, PermissionError, LookupError, KeyError]
+    "error",
+    [
+        httpx.ConnectError(BANK_URL),
+        httpx.ConnectTimeout(BANK_URL),
+        httpx.ReadTimeout(BANK_URL),
+        httpx.RemoteProtocolError(BANK_URL),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_bank_network_error(
+    error: Exception, mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    use_bank(mocker, tmp_path)
+    mocker.patch.object(httpx.HTTPTransport, "handle_request", side_effect=error)
+
+    text = await error_text("bank.get_balance", BALANCE)
+
+    assert text == "Error executing tool bank.get_balance: bank API could not be reached"
+    assert upstream_log(caplog) == (
+        f"bank.get_balance: upstream unreachable: {type(error).__name__}"
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("target", "error", "raised"),
+    [
+        ("socket.getaddrinfo", socket.gaierror(socket.EAI_NONAME, "x"), "ServerNotFoundError"),
+        ("socket.socket.connect", ConnectionRefusedError(), "ConnectionRefusedError"),
+        ("socket.socket.connect", TimeoutError(), "TimeoutError"),
+        ("socket.socket.connect", OSError(errno.ENETUNREACH, "x"), "OSError"),
+        ("socket.socket.connect", OSError(errno.EHOSTUNREACH, "x"), "OSError"),
+        ("ssl.SSLContext.wrap_socket", ssl.SSLCertVerificationError(), "SSLCertVerificationError"),
+        ("httplib2.Http.request", http.client.IncompleteRead(b""), "IncompleteRead"),
+        ("httplib2.Http.request", TransportError(GOOGLE_URL), "TransportError"),  # type: ignore[no-untyped-call]
+    ],
+)
+async def test_google_network_error(
+    target: str,
+    error: Exception,
+    raised: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    use_google(mocker, tmp_path, expires_in=timedelta(hours=1))
+    if target != "socket.getaddrinfo":
+        address = (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.1", 443))
+        mocker.patch("socket.getaddrinfo", return_value=[address])
+    if target == "ssl.SSLContext.wrap_socket":
+        mocker.patch("socket.socket.connect")
+    mocker.patch(target, side_effect=error)
+
+    text = await error_text("drive.read_file", DRIVE_FILE)
+
+    assert text == "Error executing tool drive.read_file: Google API could not be reached"
+    assert upstream_log(caplog) == f"drive.read_file: upstream unreachable: {raised}"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error",
+    [requests.exceptions.ConnectionError(), requests.exceptions.ReadTimeout()],
+    ids=lambda error: type(error).__name__,
+)
+async def test_google_unreachable_during_token_refresh(
+    error: Exception, mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    use_google(mocker, tmp_path, expires_in=timedelta(hours=-1))
+    mocker.patch.object(requests.Session, "request", side_effect=error)
+
+    text = await error_text("drive.read_file", DRIVE_FILE)
+
+    assert text == "Error executing tool drive.read_file: Google API could not be reached"
+    assert upstream_log(caplog) == "drive.read_file: upstream unreachable: TransportError"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (
+            json.dumps(
+                {
+                    "message": "no access to synthetic-uid",
+                    "code": 403,
+                    "error": "ACCESS_DENIED",
+                    "detail": BANK_URL,
+                }
+            ).encode(),
+            "Forbidden ACCESS_DENIED",
+        ),
+        (b'{"error": "see https://example.test/synthetic-uid"}', "Forbidden"),
+        (b"<html>synthetic-uid</html>", "Forbidden"),
+        (b'["synthetic-uid"]', "Forbidden"),
+        (b"", "Forbidden"),
+    ],
+)
+async def test_bank_http_error_logs_status_and_reason(
+    body: bytes,
+    reason: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    use_bank(mocker, tmp_path)
+    bank_responds(mocker, 403, body)
+
+    await error_text("bank.get_balance", BALANCE)
+
+    logged = upstream_log(caplog)
+    assert logged == f"bank.get_balance: upstream HTTP 403: {reason}"
+    assert not any(value in logged for value in SENSITIVE)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            {
+                "message": "File not found: synthetic-file-id.",
+                "errors": [{"reason": "notFound", "message": "synthetic-file-id"}],
+                "status": "NOT_FOUND",
+                "details": [{"reason": "SYNTHETIC_DETAIL", "metadata": {"uri": GOOGLE_URL}}],
+            },
+            "Not Found NOT_FOUND notFound SYNTHETIC_DETAIL",
+        ),
+        ({"message": "me@example.com", "errors": [{"reason": GOOGLE_URL}]}, "Not Found"),
+        ("synthetic-file-id is missing", "Not Found"),
+        ({"errors": 1}, "Not Found"),
+    ],
+)
+async def test_google_http_error_logs_status_and_reason(
+    error: object,
+    reason: str,
+    mocker: MockerFixture,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    use_google(mocker, tmp_path, expires_in=timedelta(hours=1))
+    google_responds(mocker, 404, "Not Found", json.dumps({"error": error}).encode())
+
+    await error_text("drive.read_file", DRIVE_FILE)
+
+    logged = upstream_log(caplog)
+    assert logged == f"drive.read_file: upstream HTTP 404: {reason}"
+    assert not any(value in logged for value in SENSITIVE)
+
+
+@pytest.mark.anyio
+async def test_logged_reason_is_capped(
+    mocker: MockerFixture, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    use_bank(mocker, tmp_path)
+    bank_responds(mocker, 500, json.dumps({"error": "A" * 5000}).encode())
+
+    await error_text("bank.get_balance", BALANCE)
+
+    reason = upstream_log(caplog).removeprefix("bank.get_balance: upstream HTTP 500: ")
+    assert reason.startswith("Internal Server Error AAA")
+    assert len(reason) == 200
+
+
+def test_upstream_warnings_go_to_stderr() -> None:
+    script = """
+import asyncio, httpx
+from jb_gateway_mcp import server
+
+def fail(*args):
+    raise httpx.ConnectError("https://example.test/synthetic-uid")
+
+server.router.handle = fail
+try:
+    asyncio.run(server.mcp.call_tool("bank.list_accounts", {"institution": "dnb"}))
+except Exception:
+    pass
+"""
+    # rich wraps log lines at the terminal width.
+    env = os.environ | {"COLUMNS": "200"}
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True, env=env
+    )
+
+    assert result.stdout == ""
+    stderr = " ".join(result.stderr.split())
+    assert "bank.list_accounts: upstream unreachable: ConnectError" in stderr
+    assert "synthetic-uid" not in stderr
+
+
+@pytest.mark.anyio
+async def test_handled_error_is_not_logged_at_info(tmp_path: Path) -> None:
+    policy_path = tmp_path / "policy.yaml"
+    policy_path.write_text(
+        "callers:\n  local:\n    allow:\n      - {tool: gmail.list_messages, scope: synthetic}\n"
+    )
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "jb_gateway_mcp.server"],
+        env={
+            "JB_GATEWAY_AUDIT_LOG": str(tmp_path / "audit.jsonl"),
+            "JB_GATEWAY_POLICY_FILE": str(policy_path),
+            "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
+        },
+    )
+    stderr_path = tmp_path / "stderr.log"
+    with stderr_path.open("w") as errlog:
+        async with (
+            stdio_client(params, errlog=errlog) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            result = await session.call_tool(
+                "gmail.list_messages", {"account": "synthetic@example.com"}
+            )
+
+    assert "synthetic@example.com" in result.content[0].text  # type: ignore[union-attr]
+    assert "synthetic@example.com" not in stderr_path.read_text()
+
+
+@pytest.mark.anyio
+async def test_audit_log_failure_is_generic(mocker: MockerFixture, tmp_path: Path) -> None:
+    (tmp_path / "audit.jsonl").mkdir()
+    use_router(mocker, tmp_path)
+
+    text = await error_text("bank.list_accounts", {"institution": "dnb"})
+
+    assert text == "Error executing tool bank.list_accounts"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error_type",
+    [RuntimeError, ValueError, PermissionError, LookupError, KeyError, OSError, FileNotFoundError],
 )
 async def test_unexpected_error_is_generic(
     error_type: type[Exception], mocker: MockerFixture
