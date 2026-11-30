@@ -218,7 +218,7 @@ client, not run interactively. To sanity-check it without a full client,
 run the automated test suite instead:
 
 ```bash
-uv run pytest -q      # 115 tests: unit + a real stdio round-trip test
+uv run pytest -q      # unit + real stdio round-trip tests
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy .
@@ -453,7 +453,8 @@ before running `onboard-google`.
 ## Updating
 
 Merging to `main` updates neither the installed tool nor the
-`jb-finance-mcp-plugin` lockfile; each keeps its own copy of the gateway.
+`jb-finance-mcp-plugin` and `jb-google-notify-plugin` lockfiles; each keeps its
+own copy of the gateway.
 
 1. In this repo's clone, get the commit to update to:
    ```bash
@@ -466,23 +467,29 @@ Merging to `main` updates neither the installed tool nor the
    uv tool install --reinstall --python 3.13 --exclude-newer 2026-11-15T00:00:00Z \
      "git+https://github.com/jitheshb83/jb_gateway_mcp.git@$SHA"
    ```
-3. Update the plugin's lockfile, then commit it in that repo. This upgrades
-   all of its dependencies, with no release cutoff:
+   Restart every MCP client and any running gateway process afterwards; one
+   started before the reinstall keeps running the old code.
+3. Update both plugins' lockfiles, then commit them in that repo. This upgrades
+   all of their dependencies, with no release cutoff:
    ```bash
    (cd /path/to/jb_claude_pluggins/plugins/jb-finance-mcp-plugin &&
      uv lock --upgrade && uv sync)
+   (cd /path/to/jb_claude_pluggins/plugins/jb-google-notify-plugin &&
+     uv lock --upgrade && uv sync)
    ```
-4. Back in this repo, check both copies:
+   The lockfiles take whatever `main` points to now, not `$SHA`. If `main` has
+   moved since step 1, start again from step 1.
+4. Back in this repo, check every copy:
    ```bash
    uv run python scripts/check_versions.py "$SHA" \
-     --lockfile /path/to/jb_claude_pluggins/plugins/jb-finance-mcp-plugin/uv.lock
+     --lockfile /path/to/jb_claude_pluggins/plugins/jb-finance-mcp-plugin/uv.lock \
+     --lockfile /path/to/jb_claude_pluggins/plugins/jb-google-notify-plugin/uv.lock
    ```
    It prints each copy's commit, `mcp` and `pyjwt` versions and changes
-   nothing. Exit status `0` means both are current, `1` that a copy is at
+   nothing. Exit status `0` means every copy is current, `1` that a copy is at
    another commit or below a version floor, `2` that something couldn't be
    read. Pass `--tool-dir` if the tool isn't in
-   `~/.local/share/uv/tools/jb-gateway-mcp`, and repeat `--lockfile` to check
-   more than one.
+   `~/.local/share/uv/tools/jb-gateway-mcp`.
 
 **Moving the release cutoff.** `exclude-newer` under `[tool.uv]` in
 `pyproject.toml` keeps releases newer than that date out of `uv.lock`. To pick
@@ -494,8 +501,18 @@ in step 2 above.
 
 - **`bank API returned HTTP <status>` / `Google API returned HTTP <status>`** —
   the upstream request failed. Only the status is passed on, because the full
-  error contains the request URL, including account or file ids. A bank `429`
-  means the daily access cap is spent (see "Bank tool result caching" above).
+  error contains the request URL, including account or file ids. The server's
+  stderr has the upstream reason (see "Server log" below). A bank `429` means
+  the daily access cap is spent (see "Bank tool result caching" above). A Google
+  `401` means the access token was rejected; if it persists, re-run
+  `onboard-google` for that account.
+- **`bank API could not be reached` / `Google API could not be reached`** — a
+  network failure such as DNS, TLS, a refused connection or a timeout,
+  including while refreshing a Google token. Check the connection and retry.
+- **Server log** — the server logs to stderr at `WARNING` and above. Each failed
+  upstream request gets one line with the tool name and either the HTTP status
+  and reason codes or, for a network failure, the exception class; it never
+  includes the URL or the tool's arguments.
 - **`Error executing tool <name>` with nothing after it** — an unexpected
   error. Details are withheld from the client; the traceback is on the
   server's stderr.
