@@ -75,6 +75,17 @@ def test_readme_checks_and_troubleshooting() -> None:
     assert "`WARNING`" in troubleshooting
 
 
+def test_readme_troubleshooting_write_retries_and_log_lines() -> None:
+    troubleshooting = " ".join(section("Troubleshooting").split())
+
+    assert "the action may have gone through, so check before retrying" in troubleshooting
+    assert "`gmail.send_message`" in troubleshooting
+    assert "`calendar.create_event`" in troubleshooting
+    assert "Check the connection and retry" not in troubleshooting
+    assert "token refresh" in troubleshooting
+    assert "`googleapiclient.http` logger is limited to `ERROR`" in troubleshooting
+
+
 def test_design_verification_mentions_ci_and_version_check() -> None:
     design = (REPO_ROOT / "DESIGN.md").read_text()
     step = design.split("**Verify it's working**")[1].split("\n**Network:**")[0]

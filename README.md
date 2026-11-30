@@ -508,11 +508,17 @@ in step 2 above.
   `onboard-google` for that account.
 - **`bank API could not be reached` / `Google API could not be reached`** — a
   network failure such as DNS, TLS, a refused connection or a timeout,
-  including while refreshing a Google token. Check the connection and retry.
+  including while refreshing a Google token. Check the connection; a read can
+  then be retried. For `gmail.send_message` and `calendar.create_event` the
+  message adds `the action may have gone through, so check before retrying`:
+  look in Sent mail or the calendar first, so nothing is sent or created twice.
 - **Server log** — the server logs to stderr at `WARNING` and above. Each failed
   upstream request gets one line with the tool name and either the HTTP status
-  and reason codes or, for a network failure, the exception class; it never
-  includes the URL or the tool's arguments.
+  and reason codes or, for a network failure, the exception class. A failed
+  Google token refresh gets one line with the tool name, the exception class and
+  its cause's class. These lines never include the URL or the tool's arguments.
+  The `googleapiclient.http` logger is limited to `ERROR`, because its warnings
+  repeat Google's 403 reason or response body.
 - **`Error executing tool <name>` with nothing after it** — an unexpected
   error. Details are withheld from the client; the traceback is on the
   server's stderr.

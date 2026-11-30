@@ -16,6 +16,7 @@ from googleapiclient.errors import HttpError  # type: ignore[import-untyped]
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from jb_gateway_mcp import token_lifecycle
 from jb_gateway_mcp.adapters import enable_banking, google_calendar, google_drive, google_gmail
 from jb_gateway_mcp.audit import AuditLogger
 from jb_gateway_mcp.credentials import CredentialStore
@@ -28,10 +29,12 @@ logger = logging.getLogger(__name__)
 
 # At INFO, mcp logs each ToolError and httpx each request URL: account emails and ids.
 mcp = MCPServer("jb-gateway-mcp", log_level="WARNING")
+# Its warnings repeat Google's 403 reason or whole response body.
+logging.getLogger("googleapiclient.http").setLevel(logging.ERROR)
 
 _REASON_MAX_CHARS = 200
 # Upstream free text can echo ids and queries, so only code-shaped values are logged.
-_ERROR_CODE = re.compile(r"[A-Za-z0-9_.]+")
+_ERROR_CODE = re.compile(r"[A-Za-z_]{1,64}")
 _GOOGLE_NETWORK_ERRORS = (
     TransportError,
     httplib2.ServerNotFoundError,
@@ -49,6 +52,12 @@ _NETWORK_ERRNOS = {
     errno.ENETDOWN,
     errno.ENETUNREACH,
 }
+_GOOGLE_TOOLS = {
+    spec.name for module in (google_gmail, google_calendar, google_drive) for spec in module.TOOLS
+}
+# A network failure on these may follow a request that already took effect.
+_WRITE_TOOLS = {"gmail.send_message", "calendar.create_event"}
+_REFRESH_ERRORS = (token_lifecycle.NeedsReconsentError, token_lifecycle.TokenRefreshError)
 
 # stdio v1 caller identity: the OS process boundary is the trust boundary, so a
 # stable string set by whoever launches this process is enough for policy/audit
@@ -84,34 +93,39 @@ def _error_codes(values: list[Any]) -> list[str]:
     return list(dict.fromkeys(codes))
 
 
-def _bank_reason(response: httpx.Response) -> str:
+def _bank_codes(response: httpx.Response) -> list[str]:
     # ErrorResponse in https://enablebanking.com/docs/api/reference/: `error` is an
     # enum, while `message` and `detail` are free text.
     try:
         code = response.json()["error"]
     except (ValueError, KeyError, TypeError):
         code = None
-    return " ".join([response.reason_phrase, *_error_codes([code])])
+    return _error_codes([code])
 
 
-def _google_reason(exc: HttpError) -> str:
+def _google_codes(exc: HttpError) -> list[str]:
     try:
         error = json.loads(exc.content)["error"]
         items = [*error.get("errors", []), *error.get("details", [])]
         values = [error.get("status"), *(item.get("reason") for item in items)]
     except (ValueError, KeyError, TypeError, AttributeError):
         values = []
-    return " ".join([exc.resp.reason, *_error_codes(values)])
+    return _error_codes(values)
 
 
-def _http_failure(tool_name: str, api: str, status: int, reason: str) -> ToolError:
+def _http_failure(tool_name: str, api: str, status: int, codes: list[str]) -> ToolError:
+    # The upstream reason phrase is free text, so the standard one is logged.
+    reason = " ".join(filter(None, [http.client.responses.get(status), *codes]))
     logger.warning("%s: upstream HTTP %s: %s", tool_name, status, reason[:_REASON_MAX_CHARS])
     return ToolError(f"{api} API returned HTTP {status}")
 
 
 def _network_failure(tool_name: str, api: str, exc: Exception) -> ToolError:
     logger.warning("%s: upstream unreachable: %s", tool_name, type(exc).__name__)
-    return ToolError(f"{api} API could not be reached")
+    message = f"{api} API could not be reached"
+    if tool_name in _WRITE_TOOLS:
+        message += "; the action may have gone through, so check before retrying"
+    return ToolError(message)
 
 
 def _dispatch(tool_name: str, params: dict[str, Any]) -> Any:
@@ -120,24 +134,30 @@ def _dispatch(tool_name: str, params: dict[str, Any]) -> Any:
     try:
         return router.handle(CALLER_ID, tool_name, params)
     except ClientSafeError as exc:
+        if isinstance(exc, _REFRESH_ERRORS):
+            # Messages carry the account, so only class names are logged.
+            cause = type(exc.__cause__).__name__ if exc.__cause__ else "none"
+            logger.warning(
+                "%s: token refresh failed: %s (cause: %s)", tool_name, type(exc).__name__, cause
+            )
         raise ToolError(str(exc)) from exc
     except httpx.HTTPStatusError as exc:
         response = exc.response
-        raise _http_failure(
-            tool_name, "bank", response.status_code, _bank_reason(response)
-        ) from exc
+        raise _http_failure(tool_name, "bank", response.status_code, _bank_codes(response)) from exc
     except HttpError as exc:
-        raise _http_failure(tool_name, "Google", exc.status_code, _google_reason(exc)) from exc
+        raise _http_failure(tool_name, "Google", exc.status_code, _google_codes(exc)) from exc
     except RefreshError as exc:
         # The API client holds only an access token, so its 401 surfaces as a failed
         # refresh. token_lifecycle wraps the RefreshError of a real refresh.
-        raise _http_failure(tool_name, "Google", 401, "Unauthorized") from exc
+        raise _http_failure(tool_name, "Google", 401, []) from exc
     except httpx.RequestError as exc:
         raise _network_failure(tool_name, "bank", exc) from exc
     except _GOOGLE_NETWORK_ERRORS as exc:
+        if tool_name not in _GOOGLE_TOOLS:
+            raise
         raise _network_failure(tool_name, "Google", exc) from exc
     except OSError as exc:
-        if exc.errno not in _NETWORK_ERRNOS:
+        if tool_name not in _GOOGLE_TOOLS or exc.errno not in _NETWORK_ERRNOS:
             raise
         raise _network_failure(tool_name, "Google", exc) from exc
 
